@@ -92,7 +92,7 @@ _STRING_ENDS = frozenset(getattr(tokenize, name) for name in ("FSTRING_END", "TS
 @dataclass(frozen=True, slots=True)
 class _Boundary:
     offset: int
-    kind: Literal["successor", "newline", "resume", "continuation", "started", "string"]
+    kind: Literal["successor", "newline", "resume", "trivia", "continuation", "started", "string"]
     delimiters: tuple[str, ...] = ()
     logical_root: bool = True
     quote: str = ""
@@ -211,7 +211,8 @@ def _candidates(source: str, delimiters: tuple[str, ...], logical_root: bool) ->
                 logical_start = True
             elif kind == tokenize.NL and token.string:
                 if logical_start and not stack:
-                    yield _Boundary(original_offsets[offset(token.end)], "resume")
+                    # Blank and comment-only lines advance the lexer without sealing a statement.
+                    yield _Boundary(original_offsets[offset(token.end)], "trivia")
                     return
                 if stack and not string_quotes and not lexical_error:
                     # Never checkpoint f/t-string lexical state or a partial
@@ -350,7 +351,7 @@ class Parser:
                 if kind == "started":
                     self._line_started = True
                     continue
-                if kind in {"resume", "continuation"}:
+                if kind in {"resume", "trivia", "continuation"}:
                     self._line_started = kind == "continuation"
                     self._delimiters = boundary.delimiters
                     self._logical_root = boundary.logical_root

@@ -210,7 +210,7 @@ class BlockParser:
                                 self._line_started = first.stable
                                 ready = first.stable and (self._opaque_width is None or width < edge or first.word not in _CLAUSES)
                     continue
-                if kind in {"resume", "continuation"}:
+                if kind in {"resume", "trivia", "continuation"}:
                     self._line_started = kind == "continuation"
                     self._delimiters = boundary.delimiters
                     self._logical_root = boundary.logical_root
