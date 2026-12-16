@@ -244,6 +244,27 @@ async def test_if_branches_cross_chunks_without_reevaluating_conditions(first, s
     assert evaluated == conditions and effects == [selected]
 
 
+@pytest.mark.parametrize("header", ["if gate", "if False: pass\nelif await get_gate()"])
+@pytest.mark.parametrize("operator,first", [("and", False), ("or", True)])
+async def test_short_circuit_condition_tests_operand_once(header, operator, first):
+    calls = []
+
+    class Gate:
+        def __bool__(self):
+            calls.append("test")
+            return first if len(calls) == 1 else not first
+
+    async def get_gate():
+        return gate
+
+    gate = Gate()
+    executor = Executor({"gate": gate, "get_gate": get_gate, "calls": calls})
+    await executor.feed(f"{header} {operator} unreachable():\n    calls.append('then')\n")
+    await executor.feed("else:\n    calls.append('else')\n")
+    assert calls == ["test", "then" if first else "else"]
+    await executor.finish()
+
+
 async def test_if_condition_and_body_remain_once_only_at_character_boundaries():
     effects = []
 

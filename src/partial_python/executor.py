@@ -392,7 +392,10 @@ class Executor:
             elif item.kind in {"enter", "branch"}:
                 self._first = self._prologue = False
                 if isinstance(node, ast.If):
-                    code = compile(ast.Expression(node.test), self._parser.filename, "eval", flags=self._flags, dont_inherit=True)
+                    # Compiling a value and testing it afterwards can call __bool__ twice on a short-circuited operand.
+                    test = node.test
+                    condition = ast.IfExp(test, ast.copy_location(ast.Constant(True), test), ast.copy_location(ast.Constant(False), test))
+                    code = compile(ast.Expression(ast.copy_location(condition, test)), self._parser.filename, "eval", flags=self._flags, dont_inherit=True)
                 elif isinstance(node, (ast.With, ast.AsyncWith)):
                     for context in node.items:
                         expression = compile(ast.Expression(context.context_expr), self._parser.filename, "eval", flags=self._flags, dont_inherit=True)
@@ -411,7 +414,7 @@ class Executor:
                 self._owner = task
                 if isinstance(node, ast.If):
                     assert code is not None
-                    frame.active = frame.taken = active and bool((await self._evaluate(code)).unwrap())
+                    frame.active = frame.taken = active and (await self._evaluate(code)).unwrap()
                 elif active:
                     for expression, binding in bindings:
                         manager = (await self._evaluate(expression)).unwrap()
@@ -426,7 +429,7 @@ class Executor:
                             (await self._evaluate(assignment.replace(co_consts=tuple(constants)))).unwrap()
             elif item.kind == "branch":
                 frame = self._frames[-1]
-                frame.active = frame.parent_active and not frame.taken and (code is None or bool((await self._evaluate(code)).unwrap()))
+                frame.active = frame.parent_active and not frame.taken and (code is None or (await self._evaluate(code)).unwrap())
                 frame.taken |= frame.active
             elif item.kind == "statement":
                 assert code is not None
