@@ -67,6 +67,32 @@ def test_partition_independent_events_and_original_top_level_units(source):
         assert all(source[event.unit.start : event.unit.end] == event.unit.source for event in actual)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\\\n    while False:\n        pass\n",
+        "    for _ in []:\n        pass\n\\\n    else:\n        log.append('else')\n",
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+async def test_explicit_join_inside_opaque_statement_keeps_outer_successor(body, newline):
+    from partial_python import Executor
+
+    block = ("if True:\n" + body + "    log.append('body')\n").replace("\n", newline)
+    successor = "log.append('after')" + newline
+    source = block + successor
+    expected = []
+    exec(source, {"log": expected})  # noqa: S102 - oracle for these fixed programs, including explicit line joins.
+    for chunks in [[source], source, *([source[:split], source[split:]] for split in range(len(source)))]:
+        log = []
+        executor = Executor({"log": log})
+        for chunk in chunks:
+            await executor.feed(chunk)
+        await executor.finish()
+        assert log == expected
+        assert [event.unit.source for event in executor.events] == [block, successor]
+
+
 def test_header_and_body_are_early_but_only_real_dedent_closes_the_unit():
     parser = BlockParser(stream_blocks=ALL)
     header = "with manager:\n"

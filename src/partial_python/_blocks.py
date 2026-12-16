@@ -71,17 +71,16 @@ def _width(indent: str, tab: int) -> int:
     return column
 
 
-def _lines(source: str, prefix: str, eof: bool, *, first_only: bool = False) -> tuple[_Line, ...]:
+def _logical_line(source: str, prefix: str, eof: bool) -> _Line | None:
     # CPython 3.12's tokenizer can raise SystemError for NUL. It can never be
     # repaired by appending; leave the original span for CPython's EOF diagnostic.
     if "\0" in source:
-        return ()
+        return None
     normalized, offsets = _normalize(source + "\n" if eof and source.endswith("\r") else source)
     if eof and source.endswith("\r"):
         offsets = [min(offset, len(source)) for offset in offsets]
     starts = [0, *(index + 1 for index, char in enumerate(normalized) if char == "\n")]
     rows = prefix.count("\n")
-    result: list[_Line] = []
     tokens: list[tokenize.TokenInfo] = []
     indentation = [""]
     current_start = 0
@@ -93,9 +92,9 @@ def _lines(source: str, prefix: str, eof: bool, *, first_only: bool = False) -> 
         index = starts[row - 1] + column if row <= len(starts) else len(normalized)
         return offsets[min(index, len(offsets) - 1)]
 
-    def finish(end: int | None) -> None:
+    def finish(end: int | None) -> _Line | None:
         if not tokens:
-            return
+            return None
         first = tokens[0]
         start = current_start
         indent = current_indent
@@ -111,8 +110,7 @@ def _lines(source: str, prefix: str, eof: bool, *, first_only: bool = False) -> 
         # a complete physical line, or a following character seals its identity.
         stable = end is not None or offset(first.end) < len(source) or first.type in {tokenize.OP, tokenize.NUMBER, tokenize.STRING}
         stable = stable or (first.type == tokenize.NAME and not any(clause.startswith(first.string) for clause in _CLAUSES))
-        result.append(_Line(start, end, tuple(tokens), indent, stable, rows, offset(first.start)))
-        tokens.clear()
+        return _Line(start, end, tuple(tokens), indent, stable, rows, offset(first.start))
 
     try:
         for token in tokenize.generate_tokens(io.StringIO(prefix + normalized).readline):
@@ -123,9 +121,8 @@ def _lines(source: str, prefix: str, eof: bool, *, first_only: bool = False) -> 
             if token.start[0] <= rows:
                 continue
             if token.type == tokenize.NEWLINE:
-                finish(offset(token.end) if token.string or eof else None)
-                if first_only and result:
-                    break
+                if tokens:
+                    return finish(offset(token.end) if token.string or eof else None)
                 if token.string:
                     current_start = offset(token.end)
             elif token.type == tokenize.NL and not tokens:
@@ -136,8 +133,7 @@ def _lines(source: str, prefix: str, eof: bool, *, first_only: bool = False) -> 
                 tokens.append(token)
     except (tokenize.TokenError, IndentationError, SyntaxError, UnicodeError):
         pass
-    finish(None)
-    return tuple(result)
+    return finish(None)
 
 
 class BlockParser:
@@ -186,7 +182,7 @@ class BlockParser:
 
     def _ready(self) -> bool:
         # Reuse Parser's lexical checkpoints only as a wakeup gate. Full original
-        # spans still pass _lines/_parse before any executable event is produced.
+        # spans still pass _logical_line/_parse before any executable event is produced.
         scan = self._scan
         window_end = len(self._pending) if self._retry_full_window else _line_end(self._pending, scan)
         self._retry_full_window = False
@@ -206,9 +202,8 @@ class BlockParser:
                 if kind == "started":
                     self._line_started = True
                     if not self._delimiters and (self._frames or self._opaque_width is not None):
-                        lines = _lines(window, self._lexical_prefix(), False, first_only=True)
-                        if lines:
-                            first = lines[0]
+                        first = _logical_line(window, self._lexical_prefix(), False)
+                        if first is not None:
                             width = _width(first.indent, 8)
                             edge = self._opaque_width if self._opaque_width is not None else self._frames[-1].width
                             if width <= edge:
@@ -254,9 +249,10 @@ class BlockParser:
         tree = _tree(prefix + source, self.filename, self._flags)
         body = tree.body
         for _ in self._frames:
-            node = body[0]
-            assert isinstance(node, ast.If), "lexical scope prefix changed"
-            body = node.body
+            # Stripping a synthetic scope must never discard a dedented sibling or a real branch.
+            if len(body) != 1 or not isinstance(body[0], ast.If) or body[0].orelse:
+                raise SyntaxError("statement crosses a streaming block boundary")
+            body = body[0].body
         result = ast.Module(body=body, type_ignores=[])
         ast.increment_lineno(result, self._line - 1 - prefix.count("\n"))
         return result
@@ -345,23 +341,44 @@ class BlockParser:
             self._committed = unit.end
         return BlockEvent("exit", unit, len(self._frames))
 
-    def _first_line(self, eof: bool) -> tuple[_Line, ...]:
-        end = _line_end(self._pending, 0)
+    def _first_line(self, eof: bool, start: int = 0) -> _Line | None:
+        end = _line_end(self._pending, start)
         while True:
-            lines = _lines(self._pending[:end], self._lexical_prefix(), eof and end == len(self._pending), first_only=True)
-            if (lines and lines[0].end is not None) or end == len(self._pending):
-                return lines
-            end = min(len(self._pending), max(end * 2, 1))
+            line = _logical_line(self._pending[start:end], self._lexical_prefix(), eof and end == len(self._pending))
+            if (line is not None and line.end is not None) or end == len(self._pending):
+                return line
+            end = min(len(self._pending), start + max((end - start) * 2, 1))
+
+    def _opaque_end(self, first: _Line, width: int, eof: bool) -> tuple[int, ast.Module] | None:
+        # On Python 3.11 a leading backslash join can corrupt tokenize's indent stack for later lines.
+        # Probe each logical line from the enclosing scope and let the compiler validate the full candidate.
+        start = first.end
+        while start is not None and start < len(self._pending):
+            successor = self._first_line(eof, start)
+            # A trailing backslash can still join a clause at the original indentation.
+            if successor is None or successor.tokens[0].type == tokenize.ERRORTOKEN:
+                break
+            end = start + successor.start
+            start = start + successor.end if successor.end is not None else None
+            successor_width = _width(successor.indent, 8)
+            if successor_width > width or (successor_width == width and (not successor.stable or successor.word in _CLAUSES)):
+                continue
+            try:
+                tree = self._parse(self._pending[:end])
+            except (SyntaxError, ValueError, UnicodeError):
+                continue
+            if tree.body:
+                return end, tree
+        return None
 
     def _drain(self, eof: bool = False) -> tuple[BlockEvent, ...]:
         events: list[BlockEvent] = []
         while self._pending:
-            lines = self._first_line(eof)
-            if not lines:
+            first = self._first_line(eof)
+            if first is None:
                 if eof:
                     events.append(self._statement(len(self._pending), ast.Module(body=[], type_ignores=[])))
                 break
-            first = lines[0]
             width, alternate = _width(first.indent, 8), _width(first.indent, 1)
             if self._frames:
                 frame = self._frames[-1]
@@ -436,26 +453,10 @@ class BlockParser:
                 if tree is not None and not any(isinstance(node, _COMPOUND) for node in tree.body):
                     events.append(self._statement(first.end, tree))
                     continue
-            compound = first.word in _COMPOUND_WORDS
-            if compound:
+            if first.word in _COMPOUND_WORDS:
                 self._opaque_width = width
-                lines = _lines(self._pending, self._lexical_prefix(), eof)
-                end = None
-                opaque_tree = None
-                for successor in lines[1:]:
-                    successor_width = _width(successor.indent, 8)
-                    if successor_width > width or (successor_width == width and (not successor.stable or successor.word in _CLAUSES)):
-                        continue
-                    try:
-                        tree = self._parse(self._pending[: successor.start])
-                    except (SyntaxError, ValueError, UnicodeError):
-                        continue
-                    if tree.body:
-                        end = successor.start
-                        opaque_tree = tree
-                        break
-                if end is not None and opaque_tree is not None:
-                    events.append(self._statement(end, opaque_tree))
+                if boundary := self._opaque_end(first, width, eof):
+                    events.append(self._statement(*boundary))
                     continue
             if eof:
                 tree = self._parse(self._pending)
