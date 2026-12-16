@@ -99,13 +99,12 @@ def _logical_line(source: str, prefix: str, eof: bool) -> _Line | None:
         start = current_start
         indent = current_indent
         leading = source[start : offset(first.start)]
-        joined = list(re.finditer(r"([ \t\f]*)\\(?:\r\n|\r|\n)", leading))
-        if joined and joined[0].start() == 0:
-            # Python 3.11's tokenizer omits indentation after explicit joins.
-            # CPython uses the first nonempty indentation in this physical chain.
-            tail = leading[joined[-1].end() :]
-            if not tail.strip(" \t\f"):
-                indent = next((match[1] for match in joined if _width(match[1], 8)), tail)
+        if "\\" in leading:
+            # Python 3.11's tokenizer can miss the first nonzero indentation across joins.
+            # Split on the joins to avoid backtracking over long runs of whitespace.
+            indents = re.split(r"\\(?:\r\n?|\n)", leading)
+            if all(not part.strip(" \t\f") for part in indents):
+                indent = next((part for part in indents if _width(part, 8)), indents[-1])
         # An unfinished name can still grow into else/elif. Lexical punctuation,
         # a complete physical line, or a following character seals its identity.
         stable = end is not None or offset(first.end) < len(source) or first.type in {tokenize.OP, tokenize.NUMBER, tokenize.STRING}

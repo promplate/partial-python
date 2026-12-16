@@ -32,6 +32,7 @@ PROGRAMS = [
     "with manager:\n    first()\n    \\\nsecond()\nlast()\n",
     "with manager:\n    \\\nfirst()\nlast()\n",
     "with manager:\n\\\n    first()\nlast()\n",
+    "if condition:\n\t\f\\\n    \\\nfirst()\n    second()\nlast()\n",
     "with outer:\n    with inner:\n        first()\n\\\n    second()\nlast()\n",
     "with outer:\n    with inner:\n        first()\n\\\n    \\\nsecond()\nlast()\n",
     "if condition: first()\nelse \\\n  : second()\nlast()\n",
