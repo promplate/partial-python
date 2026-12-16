@@ -100,7 +100,7 @@ def _logical_line(source: str, prefix: str, eof: bool) -> _Line | None:
         indent = current_indent
         leading = source[start : offset(first.start)]
         if "\\" in leading:
-            # Python 3.11's tokenizer can miss the first nonzero indentation across joins.
+            # Across joins, tokenize can omit INDENT or report an empty string. The compiler uses the first nonzero width.
             # Split on the joins to avoid backtracking over long runs of whitespace.
             indents = re.split(r"\\(?:\r\n?|\n)", leading)
             if all(not part.strip(" \t\f") for part in indents):
