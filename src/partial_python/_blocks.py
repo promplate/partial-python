@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .blocks import Block
-from .parser import _COMPOUND, _FUTURES, CodeUnit, _candidates, _has_unescaped_closer, _line_end, _normalize, _quote_window, _tree
+from .parser import _CLAUSES, _COMPOUND, _FUTURES, CodeUnit, _candidates, _has_unescaped_closer, _line_end, _normalize, _quote_window, _tree
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +55,6 @@ class _Line:
 
 
 _TRIVIA = frozenset({tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER})
-_CLAUSES = ("elif", "else", "except", "finally")
 _COMPOUND_WORDS = frozenset({"if", "for", "while", "with", "try", "def", "class", "match", "async", "@"})
 
 
@@ -257,6 +256,13 @@ class BlockParser:
         ast.increment_lineno(result, self._line - 1 - prefix.count("\n"))
         return result
 
+    def _probe(self, source: str) -> ast.Module | None:
+        # An incomplete candidate may still grow into a valid statement. EOF uses _parse directly.
+        try:
+            return self._parse(source)
+        except (SyntaxError, ValueError):
+            return None
+
     def _slice(self, length: int) -> str:
         return self._pending[self._cursor : self._cursor + length]
 
@@ -299,11 +305,8 @@ class BlockParser:
             start = line.token_start
             source = source[:start] + ("if  " if line.word == "elif" else "if 1") + source[start + 4 :]
         multiline = line.tokens[-1].string == ":"
-        try:
-            tree = self._parse(source + line.indent + "    pass\n" if multiline else source)
-        except (SyntaxError, ValueError, UnicodeError):
-            return None
-        if len(tree.body) != 1 or not isinstance(tree.body[0], (ast.If, ast.With, ast.AsyncWith)):
+        tree = self._probe(source + line.indent + "    pass\n" if multiline else source)
+        if tree is None or len(tree.body) != 1 or not isinstance(tree.body[0], (ast.If, ast.With, ast.AsyncWith)):
             return None
         node = tree.body[0]
         body = [] if multiline else node.body
@@ -353,10 +356,9 @@ class BlockParser:
                 return line
             end = min(len(self._pending), start + max((end - start) * 2, 1))
 
-    def _opaque_end(self, first: _Line, width: int, eof: bool) -> tuple[int, ast.Module] | None:
+    def _opaque_end(self, start: int | None, width: int, eof: bool) -> tuple[int, ast.Module] | None:
         # On Python 3.11 a leading backslash join can corrupt tokenize's indent stack for later lines.
         # Probe each logical line from the enclosing scope and let the compiler validate the full candidate.
-        start = first.end
         while start is not None and self._cursor + start < len(self._pending):
             successor = self._first_line(eof, start)
             # A trailing backslash can still join a clause at the original indentation.
@@ -367,11 +369,8 @@ class BlockParser:
             successor_width = _width(successor.indent, 8)
             if successor_width > width or (successor_width == width and (not successor.stable or successor.word in _CLAUSES)):
                 continue
-            try:
-                tree = self._parse(self._slice(end))
-            except (SyntaxError, ValueError, UnicodeError):
-                continue
-            if tree.body:
+            tree = self._probe(self._slice(end))
+            if tree is not None and tree.body:
                 return end, tree
         return None
 
@@ -417,10 +416,7 @@ class BlockParser:
                     # Leading comments belong to the suite that just ended. A
                     # backslash join is not trivia and stays with its successor.
                     if first.start:
-                        try:
-                            trivia = self._parse(self._slice(first.start))
-                        except (SyntaxError, ValueError, UnicodeError):
-                            trivia = None
+                        trivia = self._probe(self._slice(first.start))
                         if trivia is not None and not trivia.body:
                             events.append(self._statement(first.start, trivia))
                             continue
@@ -450,16 +446,13 @@ class BlockParser:
                     events.append(self._statement(first.end - end, ast.Module(body=body, type_ignores=[])))
                 continue
             if first.end is not None:
-                try:
-                    tree = self._parse(self._slice(first.end))
-                except (SyntaxError, ValueError, UnicodeError):
-                    tree = None
+                tree = self._probe(self._slice(first.end))
                 if tree is not None and not any(isinstance(node, _COMPOUND) for node in tree.body):
                     events.append(self._statement(first.end, tree))
                     continue
             if first.word in _COMPOUND_WORDS:
                 self._opaque_width = width
-                if boundary := self._opaque_end(first, width, eof):
+                if boundary := self._opaque_end(first.end, width, eof):
                     events.append(self._statement(*boundary))
                     continue
             if eof:
