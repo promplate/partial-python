@@ -38,6 +38,19 @@ class AsyncScope(Scope):
         return self.__exit__(error_type, error, traceback)
 
 
+async def test_comment_before_partial_dedent_releases_context_immediately():
+    effects = []
+    scope = Scope(effects)
+    executor = Executor({"scope": scope})
+    await executor.feed("if True:\r    with scope:\r        pass\r# trailing\r")
+    assert scope.exits == []
+    await executor.feed("e")
+    assert scope.exits == [None] and executor.events == ()
+    await executor.feed("lse: pass\r")
+    await executor.finish()
+    assert scope.exits == [None] and len(executor.events) == 1
+
+
 @pytest.mark.parametrize("options", [{}, {"stream_blocks": MODULE}])
 async def test_default_and_explicit_module_keep_loops_opaque(options):
     effects = []

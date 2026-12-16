@@ -55,6 +55,7 @@ class _Line:
 
 
 _TRIVIA = frozenset({tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER})
+_LINE_CONTENT = re.compile(r"[ \t\f]*[^ \t\f\r\n#]")
 _COMPOUND_WORDS = frozenset({"if", "for", "while", "with", "try", "def", "class", "match", "async", "@"})
 
 
@@ -214,7 +215,9 @@ class BlockParser:
                     self._delimiters = boundary.delimiters
                     self._logical_root = boundary.logical_root
                     checkpoint = scan + boundary.offset
-                    ready |= kind == "resume" and self._opaque_width is None
+                    if self._opaque_width is None:
+                        # Even a partial clause after trivia can already dedent an inner context.
+                        ready |= kind == "resume" or (kind == "trivia" and bool(self._frames) and _LINE_CONTENT.match(self._pending, checkpoint) is not None)
                     break
             if checkpoint is not None and checkpoint > scan:
                 scan = checkpoint
