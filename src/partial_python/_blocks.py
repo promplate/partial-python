@@ -293,6 +293,9 @@ class BlockParser:
             return None
         source = self._pending[: line.end]
         if branch:
+            # Replacing else with "if 1" would turn an invalid header such as "else + 1:" into a valid condition.
+            if line.word == "else" and (len(line.tokens) < 2 or line.tokens[1].string != ":"):
+                return None
             # Equal-width replacements preserve the original expression columns.
             start = line.token_start
             source = source[:start] + ("if  " if line.word == "elif" else "if 1") + source[start + 4 :]

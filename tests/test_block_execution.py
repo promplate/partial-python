@@ -265,6 +265,20 @@ async def test_short_circuit_condition_tests_operand_once(header, operator, firs
     await executor.finish()
 
 
+@pytest.mark.parametrize("branch", ["else and False: effects.append('body')", "else + 1:\n    effects.append('body')"])
+@pytest.mark.parametrize("bulk", [True, False])
+async def test_invalid_else_header_never_authorizes_its_body_or_successors(branch, bulk):
+    effects = []
+    executor = Executor({"effects": effects})
+    source = f"if False: pass\n{branch}\neffects.append('after')\n"
+    for chunk in [source] if bulk else source:
+        assert await executor.feed(chunk) == ()
+    with pytest.raises(SyntaxError) as error:
+        await executor.finish()
+    assert error.value.lineno == 2
+    assert effects == [] and executor.events == ()
+
+
 async def test_if_condition_and_body_remain_once_only_at_character_boundaries():
     effects = []
 

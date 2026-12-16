@@ -34,6 +34,7 @@ PROGRAMS = [
     "with manager:\n\\\n    first()\nlast()\n",
     "with outer:\n    with inner:\n        first()\n\\\n    second()\nlast()\n",
     "with outer:\n    with inner:\n        first()\n\\\n    \\\nsecond()\nlast()\n",
+    "if condition: first()\nelse \\\n  : second()\nlast()\n",
     "if condition:\n    first()\n\\\nelse:\n    second()\nlast()\n",
     "with manager:\n    变量 = 'é🙂'\n    if 变量:\n        使用(变量)\nlast()",
     "# only a comment\n",
