@@ -31,7 +31,7 @@ async def test_buffered_source_and_compile_errors_do_not_attempt_execution(block
     assert executor.failed_unit is not None and not executor.statement_attempted
 
 
-@pytest.mark.parametrize("blocks,source,attempted", [(ALL, "", False), (NONE, "", True), (MODULE, "# comment\n", True)])
+@pytest.mark.parametrize("blocks,source,attempted", [(ALL, "", False), (MODULE, "", False), (NONE, "", True), (MODULE, "# comment\n", True)])
 async def test_statement_attempted_tracks_evaluation_even_for_empty_code(blocks, source, attempted):
     executor = Executor(stream_blocks=blocks)
     await executor.feed(source)
