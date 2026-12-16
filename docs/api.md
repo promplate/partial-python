@@ -69,6 +69,7 @@ Diagnostics describe accepted source and execution progress:
 
 | Field | Meaning |
 | --- | --- |
+| `statement_attempted` | Read-only boolean. Changes from `False` to `True` immediately before the first `eval`, including a streamed condition or context expression. Stays true through cancellation, failure, and closure. |
 | `events` | Top-level units that completed successfully; immutable snapshots, excluding unfinished blocks with early effects. |
 | `failed_unit` | The attempted original-source range whose completion was not acknowledged; it may be a streaming block header or an inner body statement. Partial or complete effects may exist. A parser EOF error has no fabricated attempted unit. |
 | `queued` | Accepted, sealed units that have not started. Excludes the unsealed tail; retained for diagnostics, not automatic retry. |
@@ -78,6 +79,8 @@ Diagnostics describe accepted source and execution progress:
 | `parser_state.closed` | Whether the parser received EOF, including invalid EOF; use executor `state` for execution lifecycle. |
 | `error` | The recorded terminal failure; rejected later calls must not replace it. Native generator control exceptions may be wrapped when propagated; see [exception semantics](semantics.md#failures-cancellation-and-effects). |
 | `state` | `ExecutorState`: `"open"`, `"finished"`, `"failed"`, or `"aborted"`. |
+
+Buffering source and compiling it do not set `statement_attempted`. Even an empty module or a trivia-only unit counts when passed to `eval`. An attempt may fail or have no observable effect. Wait for the active operation to stop before using a negative result. A missing response from another process leaves execution unknown.
 
 A `CodeUnit` represents an exact source span; the API or field returning it determines whether that span is a completed top-level unit. With `stream_blocks=MODULE`, successful events plus the failed range, queued ranges and pending tail preserve the accepted source after a mid-chunk failure. With block streaming, an unsealed pending range may already have effects, and inner failure ranges can overlap it; these fields are diagnostics, not a resumable execution offset. Syntax errors retain the original filename and line numbers. Cooperative cancellation is terminal, including when a producer or statement catches `CancelledError` without clearing the new cancellation request. This is not a hard deadline for code that loops forever or deliberately removes cancellation state.
 

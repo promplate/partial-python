@@ -157,6 +157,7 @@ class Executor:
         self._owner: asyncio.Task[Any] | None = None
         self._started_block: int | None = None
         self._events: list[Execution] = []
+        self._statement_attempted = False
         self._flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
         self._prologue = True
         self._first = True
@@ -199,6 +200,11 @@ class Executor:
     @property
     def events(self) -> tuple[Execution, ...]:
         return tuple(self._events)
+
+    @property
+    def statement_attempted(self) -> bool:
+        """Whether evaluation has ever started, even without a completed top-level event."""
+        return self._statement_attempted
 
     @property
     def state(self) -> ExecutorState:
@@ -277,6 +283,11 @@ class Executor:
             self._first = False
         return cast(CodeType, code)
 
+    def _start_evaluation(self, code: CodeType) -> Any:
+        # Mark before entering user code: even the first header or interrupted await may already have effects.
+        self._statement_attempted = True
+        return eval(code, self.namespace, self.namespace)
+
     async def _run(self, statement: CodeUnit | BlockEvent) -> Execution | None:
         if isinstance(statement, BlockEvent):
             return await self._run_block(statement)
@@ -289,7 +300,7 @@ class Executor:
             await asyncio.sleep(0)
             code = self._compile(statement)
             # eval returns the top-level-await coroutine; exec would discard it.
-            result = eval(code, self.namespace, self.namespace)
+            result = self._start_evaluation(code)
             if inspect.isawaitable(result):
                 await result
             # User code may catch cancellation. Do not start another unit while
@@ -306,7 +317,7 @@ class Executor:
 
     async def _evaluate(self, code: CodeType) -> _Evaluation:
         try:
-            result = eval(code, self.namespace, self.namespace)
+            result = self._start_evaluation(code)
             # Await only syntactic top-level await, never an ordinary expression
             # whose value happens to be an awaitable (e.g. a context manager).
             if code.co_flags & inspect.CO_COROUTINE:
