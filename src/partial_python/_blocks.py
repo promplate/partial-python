@@ -204,6 +204,7 @@ class BlockParser:
                     self._line_started = True
                     if not self._delimiters and (self._frames or self._opaque_width is not None):
                         first = _logical_line(window, self._lexical_prefix(), False)
+                        # Indented decorators can arrive as "started", so check the token itself.
                         if first is not None and not (self._decorating and first.word == "@"):
                             width = _width(first.indent, 8)
                             edge = self._opaque_width if self._opaque_width is not None else self._frames[-1].width

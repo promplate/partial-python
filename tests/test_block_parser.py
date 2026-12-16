@@ -322,7 +322,7 @@ async def test_failed_statement_uses_exact_original_source_and_absolute_tracebac
     assert [event.unit.source for event in executor.events] == [lines[0] + newline]
 
 
-@pytest.mark.parametrize("shape", ["literal", "multiline-string", "brackets", "opaque", "comment", "trivia", "loops", "inline"])
+@pytest.mark.parametrize("shape", ["literal", "multiline-string", "brackets", "opaque", "decorators", "comment", "trivia", "loops", "inline"])
 def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
     totals = []
     for count in [256, 1024]:
@@ -331,6 +331,7 @@ def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
             "multiline-string": "with manager:\n    text = '''\n" + "line\n" * count + "'''\n",
             "brackets": "with manager:\n    values = [\n" + "        1,\n" * count + "    ]\n",
             "opaque": "with manager:\n    for value in []:\n" + "        use(value)\n" * count + "    next()\n",
+            "decorators": "if ready:\n" + "    @decorate\n" * count + "    def f(): pass\nnext()\n",
             "comment": "with manager:\n    #" + "a" * count + "\n    pass\n",
             "trivia": "if ready:\n" + "    # x\n\n" * count + "    run()\n",
             "loops": "for _ in ():\n    pass\n" * count,
