@@ -421,13 +421,7 @@ class BlockParser:
                         continue
                     if first.tokens[0].type == tokenize.ERRORTOKEN:
                         break
-                    # Leading comments belong to the suite that just ended. A
-                    # backslash join is not trivia and stays with its successor.
-                    if first.start:
-                        trivia = self._probe(self._slice(first.start))
-                        if trivia is not None and not trivia.body:
-                            events.append(self._statement(first.start, trivia))
-                            continue
+                    # Keep leading trivia with the successor across any number of dedents.
                     events.append(self._exit())
                     continue
                 if frame.inline:
