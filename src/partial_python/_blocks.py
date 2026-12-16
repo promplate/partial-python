@@ -145,6 +145,7 @@ class BlockParser:
         self._chunks: list[str] = []
         self._pending_chunks: list[str] = []
         self._pending = ""
+        self._cursor = 0
         self._offset = 0
         self._committed = 0
         self._line = 1
@@ -257,8 +258,11 @@ class BlockParser:
         ast.increment_lineno(result, self._line - 1 - prefix.count("\n"))
         return result
 
+    def _slice(self, length: int) -> str:
+        return self._pending[self._cursor : self._cursor + length]
+
     def _unit(self, end: int) -> CodeUnit:
-        source = self._pending[:end]
+        source = self._slice(end)
         last_line = self._line + source.count("\n") + source.count("\r") - source.count("\r\n")
         return CodeUnit(source, self._offset, self._offset + end, self._line, last_line)
 
@@ -268,7 +272,7 @@ class BlockParser:
             frame.parts.append(unit.source)
         self._offset = unit.end
         self._line = unit.end_line
-        self._pending = self._pending[end:]
+        self._cursor += end
         self._reset_scan()
         return unit
 
@@ -287,7 +291,7 @@ class BlockParser:
     def _header(self, line: _Line, branch: bool = False) -> tuple[ast.If | ast.With | ast.AsyncWith, list[ast.stmt], int] | None:
         if line.end is None or line.word not in {"if", "with", "async", "elif", "else"}:
             return None
-        source = self._pending[: line.end]
+        source = self._slice(line.end)
         if branch:
             # Replacing else with "if 1" would turn an invalid header such as "else + 1:" into a valid condition.
             if line.word == "else" and (len(line.tokens) < 2 or line.tokens[1].string != ":"):
@@ -320,7 +324,7 @@ class BlockParser:
             if not before:
                 return None
             colon = before[-1]
-            normalized, offsets = _normalize(self._pending)
+            normalized, offsets = _normalize(source)
             row = colon.end[0] - line.row_shift
             starts = [0, *(index + 1 for index, char in enumerate(normalized) if char == "\n")]
             end = offsets[starts[row - 1] + colon.end[1]]
@@ -342,6 +346,7 @@ class BlockParser:
         return BlockEvent("exit", unit, len(self._frames))
 
     def _first_line(self, eof: bool, start: int = 0) -> _Line | None:
+        start += self._cursor
         end = _line_end(self._pending, start)
         while True:
             line = _logical_line(self._pending[start:end], self._lexical_prefix(), eof and end == len(self._pending))
@@ -353,7 +358,7 @@ class BlockParser:
         # On Python 3.11 a leading backslash join can corrupt tokenize's indent stack for later lines.
         # Probe each logical line from the enclosing scope and let the compiler validate the full candidate.
         start = first.end
-        while start is not None and start < len(self._pending):
+        while start is not None and self._cursor + start < len(self._pending):
             successor = self._first_line(eof, start)
             # A trailing backslash can still join a clause at the original indentation.
             if successor is None or successor.tokens[0].type == tokenize.ERRORTOKEN:
@@ -364,7 +369,7 @@ class BlockParser:
             if successor_width > width or (successor_width == width and (not successor.stable or successor.word in _CLAUSES)):
                 continue
             try:
-                tree = self._parse(self._pending[:end])
+                tree = self._parse(self._slice(end))
             except (SyntaxError, ValueError, UnicodeError):
                 continue
             if tree.body:
@@ -373,11 +378,11 @@ class BlockParser:
 
     def _drain(self, eof: bool = False) -> tuple[BlockEvent, ...]:
         events: list[BlockEvent] = []
-        while self._pending:
+        while self._cursor < len(self._pending):
             first = self._first_line(eof)
             if first is None:
                 if eof:
-                    events.append(self._statement(len(self._pending), ast.Module(body=[], type_ignores=[])))
+                    events.append(self._statement(len(self._pending) - self._cursor, ast.Module(body=[], type_ignores=[])))
                 break
             width, alternate = _width(first.indent, 8), _width(first.indent, 1)
             if self._frames:
@@ -414,7 +419,7 @@ class BlockParser:
                     # backslash join is not trivia and stays with its successor.
                     if first.start:
                         try:
-                            trivia = self._parse(self._pending[: first.start])
+                            trivia = self._parse(self._slice(first.start))
                         except (SyntaxError, ValueError, UnicodeError):
                             trivia = None
                         if trivia is not None and not trivia.body:
@@ -447,7 +452,7 @@ class BlockParser:
                 continue
             if first.end is not None:
                 try:
-                    tree = self._parse(self._pending[: first.end])
+                    tree = self._parse(self._slice(first.end))
                 except (SyntaxError, ValueError, UnicodeError):
                     tree = None
                 if tree is not None and not any(isinstance(node, _COMPOUND) for node in tree.body):
@@ -459,10 +464,13 @@ class BlockParser:
                     events.append(self._statement(*boundary))
                     continue
             if eof:
-                tree = self._parse(self._pending)
-                events.append(self._statement(len(self._pending), tree))
+                tail = self._pending[self._cursor :]
+                events.append(self._statement(len(tail), self._parse(tail)))
                 continue
             break
+        # Compact once per drain. Slicing the entire suffix per unit copies quadratic amounts of bulk input.
+        self._pending = self._pending[self._cursor :]
+        self._cursor = 0
         if eof:
             if self._pending:
                 raise SyntaxError("could not seal the remaining streaming suite", (self.filename, self._line, 1, self._pending.split("\n", 1)[0]))

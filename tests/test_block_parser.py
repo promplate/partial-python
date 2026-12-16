@@ -320,7 +320,7 @@ async def test_failed_statement_uses_exact_original_source_and_absolute_tracebac
     assert [event.unit.source for event in executor.events] == [lines[0] + newline]
 
 
-@pytest.mark.parametrize("shape", ["literal", "multiline-string", "brackets", "opaque", "comment"])
+@pytest.mark.parametrize("shape", ["literal", "multiline-string", "brackets", "opaque", "comment", "loops", "inline"])
 def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
     import tokenize
 
@@ -329,7 +329,13 @@ def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
 
     generate = tokenize.generate_tokens
     tree = ordinary._tree
+    normalize = blocks._normalize
     scanned = parsed = 0
+
+    def measured_normalize(source):
+        nonlocal scanned
+        scanned += len(source)
+        return normalize(source)
 
     def measured_tokens(readline):
         def measured_read():
@@ -348,6 +354,7 @@ def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
     monkeypatch.setattr(tokenize, "generate_tokens", measured_tokens)
     monkeypatch.setattr(ordinary, "_tree", measured_tree)
     monkeypatch.setattr(blocks, "_tree", measured_tree)
+    monkeypatch.setattr(blocks, "_normalize", measured_normalize)
     totals = []
     for count in [256, 1024]:
         source = {
@@ -356,11 +363,13 @@ def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
             "brackets": "with manager:\n    values = [\n" + "        1,\n" * count + "    ]\n",
             "opaque": "with manager:\n    for value in []:\n" + "        use(value)\n" * count + "    next()\n",
             "comment": "with manager:\n    #" + "a" * count + "\n    pass\n",
+            "loops": "for _ in ():\n    pass\n" * count,
+            "inline": "if ready: run()\r\n" * count,
         }[shape]
         scanned = parsed = 0
-        parse(source)
+        parse([source] if shape in {"loops", "inline"} else source)
         totals.append(scanned + parsed)
         assert scanned + parsed < 60 * len(source)
-    # Count actual tokenizer input and compilation spans, not elapsed time. A
+    # Count normalization, tokenizer input and compilation spans, not elapsed time. A
     # fourfold input must not regress to reparsing each complete prefix again.
     assert totals[1] < 6 * totals[0]
