@@ -3,6 +3,7 @@
 import ast
 
 import pytest
+from _assertions import count_work
 
 from partial_python import ALL, ASYNC_WITH, IF, MODULE, WITH, Parser
 from partial_python._blocks import BlockParser
@@ -323,39 +324,6 @@ async def test_failed_statement_uses_exact_original_source_and_absolute_tracebac
 
 @pytest.mark.parametrize("shape", ["literal", "multiline-string", "brackets", "opaque", "comment", "loops", "inline"])
 def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
-    import tokenize
-
-    import partial_python._blocks as blocks
-    import partial_python.parser as ordinary
-
-    generate = tokenize.generate_tokens
-    tree = ordinary._tree
-    normalize = blocks._normalize
-    scanned = parsed = 0
-
-    def measured_normalize(source):
-        nonlocal scanned
-        scanned += len(source)
-        return normalize(source)
-
-    def measured_tokens(readline):
-        def measured_read():
-            nonlocal scanned
-            line = readline()
-            scanned += len(line)
-            return line
-
-        return generate(measured_read)
-
-    def measured_tree(source, *args, **kwargs):
-        nonlocal parsed
-        parsed += len(source)
-        return tree(source, *args, **kwargs)
-
-    monkeypatch.setattr(tokenize, "generate_tokens", measured_tokens)
-    monkeypatch.setattr(ordinary, "_tree", measured_tree)
-    monkeypatch.setattr(blocks, "_tree", measured_tree)
-    monkeypatch.setattr(blocks, "_normalize", measured_normalize)
     totals = []
     for count in [256, 1024]:
         source = {
@@ -367,10 +335,10 @@ def test_streaming_scanner_work_grows_with_new_source(monkeypatch, shape):
             "loops": "for _ in ():\n    pass\n" * count,
             "inline": "if ready: run()\r\n" * count,
         }[shape]
-        scanned = parsed = 0
-        parse([source] if shape in {"loops", "inline"} else source)
-        totals.append(scanned + parsed)
-        assert scanned + parsed < 60 * len(source)
+        with count_work(monkeypatch) as work:
+            parse([source] if shape in {"loops", "inline"} else source)
+        totals.append(sum(work.values()))
+        assert totals[-1] < 60 * len(source)
     # Count normalization, tokenizer input and compilation spans, not elapsed time. A
     # fourfold input must not regress to reparsing each complete prefix again.
     assert totals[1] < 6 * totals[0]

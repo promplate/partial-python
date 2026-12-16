@@ -3,6 +3,7 @@
 import ast
 from contextlib import contextmanager
 
+import partial_python._blocks as blocks
 import partial_python.parser as parser_module
 from partial_python import Parser
 
@@ -72,7 +73,9 @@ def count_work(monkeypatch):
         return original_tokens(read)
 
     with monkeypatch.context() as patch:
-        patch.setattr(parser_module, "_normalize", normalize)
-        patch.setattr(parser_module, "_tree", tree)
+        # BlockParser imports both functions by name, but shares the tokenize module.
+        for module in (parser_module, blocks):
+            patch.setattr(module, "_normalize", normalize)
+            patch.setattr(module, "_tree", tree)
         patch.setattr(parser_module.tokenize, "generate_tokens", tokens)
         yield counts
