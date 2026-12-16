@@ -3,7 +3,8 @@
 import pytest
 from _assertions import count_work
 
-from partial_python import Parser
+from partial_python import ALL, Parser
+from partial_python._blocks import BlockParser
 
 
 def measure_work(monkeypatch, source, chunk_size):
@@ -41,3 +42,19 @@ def test_trivia_prefix_is_not_reparsed_for_every_expression_character(monkeypatc
     # Retaining original comments must not multiply AST work by the length of
     # the following unfinished logical line. Lexical long-line cost is separate.
     assert work["parsed"] < len(source) * 5
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+@pytest.mark.parametrize("stream_blocks", [False, True])
+def test_stacked_decorators_do_not_recompile_growing_prefixes(monkeypatch, bulk, stream_blocks):
+    parser = BlockParser(stream_blocks=ALL) if stream_blocks else Parser()
+    definition = "@decorate\n" * 64 + "def f(): pass\n"
+    following = "@other\nclass C: pass\n"
+    source = definition + following + "next()\n"
+    with count_work(monkeypatch) as work:
+        units = []
+        for chunk in [source] if bulk else source.splitlines(keepends=True):
+            units.extend(parser.feed(chunk))
+        units.extend(parser.finish())
+    assert [(event.unit if stream_blocks else event).source for event in units] == [definition, following, "next()\n"]
+    assert work["parsed"] < 8 * len(source)

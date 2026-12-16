@@ -92,7 +92,7 @@ _STRING_ENDS = frozenset(getattr(tokenize, name) for name in ("FSTRING_END", "TS
 @dataclass(frozen=True, slots=True)
 class _Boundary:
     offset: int
-    kind: Literal["successor", "newline", "resume", "trivia", "continuation", "started", "string"]
+    kind: Literal["successor", "newline", "resume", "trivia", "continuation", "started", "decorator", "string"]
     delimiters: tuple[str, ...] = ()
     logical_root: bool = True
     quote: str = ""
@@ -237,7 +237,7 @@ def _candidates(source: str, delimiters: tuple[str, ...], logical_root: bool) ->
                         # so its source columns and physical lines stay intact.
                         yield _Boundary(0, "successor")
                     if stable:
-                        yield _Boundary(0, "started")
+                        yield _Boundary(0, "decorator" if token.string == "@" else "started")
                 elif logical_start:
                     yield _Boundary(0, "started")
                 logical_start = False
@@ -282,6 +282,7 @@ class Parser:
         self._logical_root = True
         self._checked = 0
         self._checked_successor = False
+        self._decorating = False
 
     @property
     def pending(self) -> str:
@@ -348,8 +349,9 @@ class Parser:
                         self._await_quote = boundary.quote
                         self._quote_tail, self._quote_tail_escaped = _quote_window(self._pending, False)
                     continue
-                if kind == "started":
+                if kind in {"started", "decorator"}:
                     self._line_started = True
+                    self._decorating = kind == "decorator"
                     continue
                 if kind in {"resume", "trivia", "continuation"}:
                     self._line_started = kind == "continuation"
@@ -357,6 +359,9 @@ class Parser:
                     self._logical_root = boundary.logical_root
                     checkpoint = end
                     break
+                # A decorator cannot seal its own line or the prefix before the next decorator or definition.
+                if self._decorating:
+                    continue
                 successor = kind == "successor"
                 if end <= consumed or end < self._checked or (end == self._checked and successor == self._checked_successor):
                     continue

@@ -179,6 +179,7 @@ class BlockParser:
         self._quote_tail = ""
         self._quote_tail_escaped = False
         self._opaque_width: int | None = None
+        self._decorating = False
 
     def _ready(self) -> bool:
         # Reuse Parser's lexical checkpoints only as a wakeup gate. Full original
@@ -199,11 +200,11 @@ class BlockParser:
                         self._await_quote = boundary.quote
                         self._quote_tail, self._quote_tail_escaped = _quote_window(self._pending, False)
                     continue
-                if kind == "started":
+                if kind in {"started", "decorator"}:
                     self._line_started = True
                     if not self._delimiters and (self._frames or self._opaque_width is not None):
                         first = _logical_line(window, self._lexical_prefix(), False)
-                        if first is not None:
+                        if first is not None and not (self._decorating and first.word == "@"):
                             width = _width(first.indent, 8)
                             edge = self._opaque_width if self._opaque_width is not None else self._frames[-1].width
                             if width <= edge:
@@ -369,6 +370,10 @@ class BlockParser:
                 break
             end = start + successor.start
             start = start + successor.end if successor.end is not None else None
+            if self._decorating:
+                # Neither another decorator nor the definition itself can start a new unit.
+                self._decorating = successor.word == "@"
+                continue
             successor_width = _width(successor.indent, 8)
             if successor_width > width or (successor_width == width and (not successor.stable or successor.word in _CLAUSES)):
                 continue
@@ -455,6 +460,7 @@ class BlockParser:
                     continue
             if first.word in _COMPOUND_WORDS:
                 self._opaque_width = width
+                self._decorating = first.word == "@"
                 if boundary := self._opaque_end(first.end, width, eof):
                     events.append(self._statement(*boundary))
                     continue
